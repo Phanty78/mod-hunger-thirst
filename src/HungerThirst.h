@@ -46,6 +46,8 @@ struct Config
     bool   PauseInBattleground     = true;
     bool   PauseInArena            = true;
     bool   ExemptGMs               = true;
+    bool   WellFedSpellReady       = false;
+    bool   HydratedSpellReady      = false;
     bool   HungerStates            = true;
     double HungerStatePenaltyPct   = 10.00;
     double HungerStarvingPenaltyPct = 30.00;

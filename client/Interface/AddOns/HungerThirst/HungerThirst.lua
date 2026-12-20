@@ -702,7 +702,7 @@ Update()
 --------------------------------------------------------------------------------
 -- Aura tooltips
 --
--- The server reuses four stock Blizzard spells and patches their server-side
+-- The server reuses six stock Blizzard spells and patches their server-side
 -- data, so the client tooltips keep the original, unrelated descriptions.
 -- These overrides replace them with the module's effects and remedies.
 --------------------------------------------------------------------------------
@@ -752,6 +752,24 @@ local AURA_TOOLTIPS = {
             "Remède : bois ; une boisson rend 35 points par défaut et sort de l'état.",
         },
     },
+    [46812] = {
+        title = "Ventre plein",
+        lines = {
+            "Force : +1 %, arrondi au point supérieur",
+            "Endurance : +1 %, arrondi au point supérieur",
+            "Actif au-dessus de 80 % de satiété.",
+            "Disparaît à 80 % de satiété ou moins.",
+        },
+    },
+    [29006] = {
+        title = "Hydraté",
+        lines = {
+            "Intelligence : +1 %, arrondi au point supérieur",
+            "Esprit : +1 %, arrondi au point supérieur",
+            "Actif au-dessus de 80 % d'hydratation.",
+            "Disparaît à 80 % d'hydratation ou moins.",
+        },
+    },
 }
 
 -- 14870 ("Drunken Stupor") is the retired dehydrated spell, replaced by 5909
@@ -768,6 +786,10 @@ local AURA_TOOLTIPS_BY_NAME = {
     ["Boisson"] = AURA_TOOLTIPS[25696],
     ["Drunken Stupor"] = AURA_TOOLTIPS[5909],
     ["Watered-down Beer"] = AURA_TOOLTIPS[5909],
+    ["Food"] = AURA_TOOLTIPS[46812],
+    ["Nourriture"] = AURA_TOOLTIPS[46812],
+    ["Bubbly Refreshment"] = AURA_TOOLTIPS[29006],
+    ["Rafraîchissement pétillant"] = AURA_TOOLTIPS[29006],
 }
 
 if GameTooltip and GameTooltip.SetUnitAura then

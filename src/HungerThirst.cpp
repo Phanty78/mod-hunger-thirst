@@ -37,6 +37,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -124,6 +125,16 @@ namespace HungerThirst
         constexpr uint32 SpellHungerStarvingId = 55316; // "Ravenous Hunger" / frFR "Faim dévorante"
         constexpr uint32 SpellThirstyId        = 25696; // "Drink" / frFR "Boisson", icon INV_Drink_07
         constexpr uint32 SpellDehydratedId     = 5909;  // "Watered-down Beer", icon INV_Drink_04
+
+        // Positive states shown while a gauge is above 80 %. Their
+        // server-side effects are rebuilt at startup; the client keeps the
+        // stock names and icons. 46812 ("Food", INV_Misc_Fork&Knife) and
+        // 29006 ("Bubbly Refreshment", INV_Drink_12) are visible, ungrouped
+        // auras with harmless client-side effects.
+        constexpr uint32 SpellWellFedId       = 46812; // "Food" / frFR "Nourriture"
+        constexpr uint32 SpellHydratedId      = 29006; // "Bubbly Refreshment"
+        constexpr double PositiveStateThreshold = 80.00;
+        constexpr double PositiveStateBonusPct   = 1.00;
 
         // Thirst spells used by earlier module versions. They are no longer
         // patched or applied; these constants exist only so the auras they
@@ -265,6 +276,66 @@ namespace HungerThirst
             LOG_INFO("module.hunger-thirst",
                 "Thirst state spell {} patched (-{}% mana regeneration, -{}% magic damage, -{}% healing).",
                 spellId, pct, pct, pct);
+            return true;
+        }
+
+        // Patches a two-stat positive aura. The amounts are set at runtime
+        // from the player's stats, so the spell starts with zero BasePoints.
+        bool PatchStatBuffSpell(uint32 spellId, uint8 firstStat, uint8 secondStat)
+        {
+            SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+            if (!info)
+            {
+                LOG_ERROR("module.hunger-thirst", "Stat buff spell {} not found; its buff is disabled.", spellId);
+                return false;
+            }
+
+            SpellInfo* spellInfo = const_cast<SpellInfo*>(info);
+
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            {
+                SpellEffectInfo& effect = spellInfo->Effects[i];
+                effect.Effect             = SPELL_EFFECT_NONE;
+                effect.ApplyAuraName      = SPELL_AURA_NONE;
+                effect.BasePoints         = 0;
+                effect.MiscValue          = 0;
+                effect.MiscValueB         = 0;
+                effect.DieSides           = 0;
+                effect.RealPointsPerLevel = 0.0f;
+                effect.PointsPerComboPoint = 0.0f;
+                effect.ValueMultiplier    = 1.0f;
+                effect.DamageMultiplier   = 1.0f;
+                effect.BonusMultiplier    = 0.0f;
+                effect.Amplitude          = 0;
+                effect.Mechanic           = MECHANIC_NONE;
+                effect.TargetA            = SpellImplicitTargetInfo(TARGET_UNIT_CASTER);
+                effect.TargetB            = SpellImplicitTargetInfo(0);
+                effect.TriggerSpell       = 0;
+                effect.ItemType           = 0;
+                effect.SpellClassMask     = flag96();
+            }
+
+            spellInfo->Effects[0].Effect        = SPELL_EFFECT_APPLY_AURA;
+            spellInfo->Effects[0].ApplyAuraName = SPELL_AURA_MOD_STAT;
+            spellInfo->Effects[0].MiscValue     = int32(firstStat);
+            spellInfo->Effects[1].Effect        = SPELL_EFFECT_APPLY_AURA;
+            spellInfo->Effects[1].ApplyAuraName = SPELL_AURA_MOD_STAT;
+            spellInfo->Effects[1].MiscValue     = int32(secondStat);
+
+            spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(InfiniteDurationIndex);
+            spellInfo->Dispel        = DISPEL_NONE;
+            spellInfo->AttributesCu  = SPELL_ATTR0_CU_POSITIVE | SPELL_ATTR0_CU_AURA_CANNOT_BE_SAVED;
+            spellInfo->Attributes   &= ~(SPELL_ATTR0_PASSIVE | SPELL_ATTR0_DO_NOT_DISPLAY |
+                SPELL_ATTR0_NOT_IN_COMBAT_ONLY_PEACEFUL);
+            spellInfo->Attributes   |= SPELL_ATTR0_NO_AURA_CANCEL;
+            spellInfo->AttributesEx &= ~(SPELL_ATTR1_NO_AURA_ICON | SPELL_ATTR1_EXCLUDE_CASTER);
+            spellInfo->AttributesEx3 &= ~SPELL_ATTR3_ALLOW_AURA_WHILE_DEAD;
+            spellInfo->InterruptFlags        = 0;
+            spellInfo->AuraInterruptFlags    = 0;
+            spellInfo->ChannelInterruptFlags = 0;
+
+            LOG_INFO("module.hunger-thirst", "Stat buff spell {} patched for stats {} and {}.",
+                spellId, firstStat, secondStat);
             return true;
         }
 
@@ -977,6 +1048,62 @@ namespace HungerThirst
             }
         }
 
+        int32 AuraEffectAmount(Aura* aura, uint8 index)
+        {
+            if (!aura)
+                return 0;
+
+            AuraEffect const* effect = aura->GetEffect(index);
+            return effect ? effect->GetAmount() : 0;
+        }
+
+        // The flat bonus is part of TOTAL_VALUE. Passing its negative as
+        // additionalValue removes exactly this aura's contribution from the
+        // stat before applying the percentage, which keeps the result stable
+        // across recalculations (no bonus-on-bonus feedback).
+        int32 RoundedStatBonus(Player* player, Stats stat, int32 currentBonus)
+        {
+            float const statWithoutBuff = player->GetTotalStatValue(stat, -float(currentBonus));
+            int32 const statValue = std::max(0, int32(statWithoutBuff));
+            return std::max(0, int32(std::ceil(statValue * PositiveStateBonusPct / 100.0)));
+        }
+
+        void UpdateStatBuff(Player* player, uint32 spellId, Stats firstStat, Stats secondStat, bool active)
+        {
+            Aura* aura = player->GetAura(spellId, player->GetGUID());
+            if (!active)
+            {
+                if (aura)
+                    player->RemoveAurasDueToSpell(spellId, player->GetGUID());
+
+                return;
+            }
+
+            if (!aura)
+            {
+                aura = player->AddAura(spellId, player);
+                if (!aura)
+                    return;
+            }
+
+            int32 const firstCurrent = AuraEffectAmount(aura, EFFECT_0);
+            int32 const secondCurrent = AuraEffectAmount(aura, EFFECT_1);
+            int32 const firstBonus = RoundedStatBonus(player, firstStat, firstCurrent);
+            int32 const secondBonus = RoundedStatBonus(player, secondStat, secondCurrent);
+
+            if (AuraEffect* effect = aura->GetEffect(EFFECT_0); effect && effect->GetAmount() != firstBonus)
+                effect->ChangeAmount(firstBonus);
+
+            if (AuraEffect* effect = aura->GetEffect(EFFECT_1); effect && effect->GetAmount() != secondBonus)
+                effect->ChangeAmount(secondBonus);
+        }
+
+        void RemoveStatBuff(Player* player, uint32 spellId)
+        {
+            if (player->GetAura(spellId, player->GetGUID()))
+                player->RemoveAurasDueToSpell(spellId, player->GetGUID());
+        }
+
         template <typename Key>
         void PruneExpiredMap(std::map<Key, uint64>& credits, uint64 now)
         {
@@ -1390,6 +1517,8 @@ namespace HungerThirst
         // creature's chill, so remove only the copy cast by the player.
         RemoveColdAura(player);
         ClearThirstBlur(player);
+        RemoveStatBuff(player, SpellWellFedId);
+        RemoveStatBuff(player, SpellHydratedId);
         RemoveStateByGuid(player->GetGUID().GetCounter());
     }
 
@@ -1413,6 +1542,12 @@ namespace HungerThirst
         if (!cfg.Enable || cfg.CurrentMode != Mode::Survival || !cfg.ThirstStates)
             RemoveThirstStates(player);
 
+        if (!cfg.Enable || cfg.CurrentMode != Mode::Survival || !cfg.HungerStates || !cfg.WellFedSpellReady)
+            RemoveStatBuff(player, SpellWellFedId);
+
+        if (!cfg.Enable || cfg.CurrentMode != Mode::Survival || !cfg.ThirstStates || !cfg.HydratedSpellReady)
+            RemoveStatBuff(player, SpellHydratedId);
+
         // Cold is visible only in survival. It still warms/cools in advisory
         // (so the gauge and warnings work), but no aura is applied there.
         if (!cfg.Enable || cfg.CurrentMode != Mode::Survival || !cfg.ExposureEnable)
@@ -1425,6 +1560,8 @@ namespace HungerThirst
         {
             RemoveColdAura(player);
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
@@ -1434,30 +1571,40 @@ namespace HungerThirst
         if (cfg.ExemptGMs && player->GetSession() && player->GetSession()->IsGMAccount())
         {
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
         if (cfg.PauseOnTaxi && player->IsInFlight())
         {
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
         if (cfg.PauseInBattleground && inBattleground)
         {
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
         if (cfg.PauseInArena && inArena)
         {
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
         if (player->duel)
         {
             ClearThirstBlur(player);
+            RemoveStatBuff(player, SpellWellFedId);
+            RemoveStatBuff(player, SpellHydratedId);
             return;
         }
 
@@ -1537,6 +1684,8 @@ namespace HungerThirst
         bool applyColdAuraDesired = false;
         HungerState desiredHungerState = HungerState::None;
         ThirstState desiredThirstState = ThirstState::None;
+        bool wellFedActive = false;
+        bool hydratedActive = false;
         bool sendAddon = false;
 
         {
@@ -1590,6 +1739,8 @@ namespace HungerThirst
 
             desiredHungerState = HungerStateFromBand(state.SatietyBand);
             desiredThirstState = ThirstStateFromBand(state.HydrationBand);
+            wellFedActive = state.Satiety > PositiveStateThreshold;
+            hydratedActive = state.Hydration > PositiveStateThreshold;
 
             // In survival the state messages replace the band warnings (no
             // contradictory duplicate); advisory keeps them unchanged.
@@ -1675,6 +1826,12 @@ namespace HungerThirst
             UpdateThirstBlur(player, desiredThirstState, cfg, effectiveDiff);
         }
 
+        if (cfg.CurrentMode == Mode::Survival && cfg.HungerStates && cfg.WellFedSpellReady)
+            UpdateStatBuff(player, SpellWellFedId, STAT_STRENGTH, STAT_STAMINA, wellFedActive);
+
+        if (cfg.CurrentMode == Mode::Survival && cfg.ThirstStates && cfg.HydratedSpellReady)
+            UpdateStatBuff(player, SpellHydratedId, STAT_INTELLECT, STAT_SPIRIT, hydratedActive);
+
         if (cfg.CurrentMode == Mode::Survival && cfg.ExposureEnable && !inInstance)
             ApplyColdAura(player, applyColdAuraDesired);
         else if (!cfg.ExposureEnable || inInstance)
@@ -1702,7 +1859,14 @@ namespace HungerThirst
             return;
 
         SpellInfo const* spellInfo = aura->GetSpellInfo();
-        if (!spellInfo || !spellInfo->IsPositive())
+        if (!spellInfo)
+            return;
+
+        uint32 const spellId = spellInfo->Id;
+        if (spellId == SpellWellFedId || spellId == SpellHydratedId)
+            return;
+
+        if (!spellInfo->IsPositive())
             return;
 
         SpellSpecificType const specific = spellInfo->GetSpellSpecific();
@@ -1712,7 +1876,6 @@ namespace HungerThirst
             return;
 
         uint32 const guid = player->GetGUID().GetCounter();
-        uint32 const spellId = spellInfo->Id;
         uint32 const itemEntry = aura->GetCastItemEntry();
         ObjectGuid const casterGuid = aura->GetCasterGUID();
         uint64 const now = NowMs();
@@ -1888,6 +2051,15 @@ namespace HungerThirst
 
         // Drop any running pulse: the next Tick restarts from the new state.
         ClearThirstBlur(player);
+
+        // A paused player never reaches the tick reconciliation. Remove the
+        // positive states immediately when a GM lowers a gauge to the
+        // threshold; the next active tick re-applies them above it.
+        if (newSatiety <= PositiveStateThreshold)
+            RemoveStatBuff(player, SpellWellFedId);
+
+        if (newHydration <= PositiveStateThreshold)
+            RemoveStatBuff(player, SpellHydratedId);
     }
 
     void SetState(Player* player, double satiety, double hydration)
@@ -1943,6 +2115,12 @@ namespace HungerThirst
         // immediately; the next Tick re-applies it if the gauge calls for it.
         RemoveColdAura(player);
         ClearThirstBlur(player);
+
+        if (ClampGauge(cfg.StartingSatiety) <= PositiveStateThreshold)
+            RemoveStatBuff(player, SpellWellFedId);
+
+        if (ClampGauge(cfg.StartingHydration) <= PositiveStateThreshold)
+            RemoveStatBuff(player, SpellHydratedId);
     }
 
     void SendAddonState(Player* player)
@@ -2114,6 +2292,12 @@ namespace HungerThirst
             snapshot.Cold, ColdBandName(snapshot.ColdBand),
             snapshot.Hot ? " Hot zone: hydration drains faster." : "");
 
+        if (player->GetAura(SpellWellFedId, player->GetGUID()))
+            handler->SendSysMessage("Well Fed: +1% Strength and Stamina, rounded up.");
+
+        if (player->GetAura(SpellHydratedId, player->GetGUID()))
+            handler->SendSysMessage("Hydrated: +1% Intellect and Spirit, rounded up.");
+
         if (cfg.CurrentMode == Mode::Off)
             handler->SendSysMessage("Mode off: gauges are not simulated.");
         else if (cfg.CurrentMode == Mode::Advisory)
@@ -2210,6 +2394,11 @@ public:
             || !HungerThirst::PatchThirstStateSpell(HungerThirst::SpellDehydratedId,
                 cfg.ThirstDehydratedPenaltyPct))
             cfg.ThirstStates = false; // fail safe: no states rather than wrong states
+
+        cfg.WellFedSpellReady = HungerThirst::PatchStatBuffSpell(
+            HungerThirst::SpellWellFedId, STAT_STRENGTH, STAT_STAMINA);
+        cfg.HydratedSpellReady = HungerThirst::PatchStatBuffSpell(
+            HungerThirst::SpellHydratedId, STAT_INTELLECT, STAT_SPIRIT);
     }
 };
 

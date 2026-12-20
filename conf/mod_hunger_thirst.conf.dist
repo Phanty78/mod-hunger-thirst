@@ -25,7 +25,8 @@
 #     apply states, blur, or push periodic addon updates (a login snapshot
 #     with mode=0 is still sent when AddonEnable=1). "advisory" decays and
 #     warns but never applies states and never blurs. "survival" adds hunger
-#     states and thirst states, the penalties they carry and the thirst blur.
+#     states and thirst states, the penalties they carry, the two positive
+#     gauge states and the thirst blur.
 #
 # Effects in survival mode:
 #   - Hunger states (satiety gauge, see HungerThirst.HungerStates): hunger
@@ -48,6 +49,15 @@
 #     mode. The legacy thirst spells of earlier module versions, 43155,
 #     46583, 14869 and 14870, are no longer applied; their auras are
 #     removed automatically from characters that still carry them.
+#   - Positive gauge states (survival only): satiety above 80 applies spell
+#     46812 "Ventre plein" (+1 % Strength and Stamina, each rounded up);
+#     hydration above 80 applies spell 29006 "Hydraté" (+1 % Intellect and
+#     Spirit, each rounded up). The auras are removed at 80 or below, outside
+#     survival, when the matching HungerStates/ThirstStates switch is 0, and
+#     during every pause. The threshold and percentage are fixed; the flat
+#     amounts are recalculated on active ticks from the stats without the
+#     aura so they never compound. The optional client addon supplies the
+#     French state names and effects in the aura tooltips.
 #   - Mana regeneration: the canonical
 #     SPELL_AURA_MOD_POWER_REGEN_PERCENT aura is used, which in this core
 #     only scales spirit-based regeneration. Flat mp5 regeneration is not
@@ -98,7 +108,9 @@
 # characters whose state is still loading (or failed to load), and players
 # currently in a duel are never decayed or warned. Whenever a pause applies
 # (including the configured taxi, battleground, arena and GM exemptions) the
-# thirst blur is cleared, but state auras already applied stay in place.
+# thirst blur is cleared, negative state auras already applied stay in place,
+# and the positive Ventre plein / Hydraté auras are removed. They are
+# reapplied by the first active tick if the gauges are still above 80.
 #
 # Persistence uses acore_characters.hunger_thirst_state, created
 # automatically at startup:
@@ -198,7 +210,8 @@ HungerThirst.InstanceMultiplier = 1.00
 #
 #    HungerThirst.PauseOnTaxi
 #        Suspend decay, warnings and the thirst blur while the player is on a
-#        taxi flight. Thirst state auras already applied stay in place.
+#        taxi flight. Negative state auras already applied stay in place;
+#        the positive Ventre plein / Hydraté auras are removed.
 #        Default: 1
 #
 HungerThirst.PauseOnTaxi = 1
@@ -269,8 +282,9 @@ HungerThirst.CriticalThreshold = 10
 #        damage taken, by their percentage. The state is removed when satiety
 #        returns to the normal band (Hysteresis included), outside survival
 #        mode, and when this option is 0 - hunger then has no gameplay effect
-#        at all. If either spell cannot be patched at startup, states are
-#        disabled and an error is logged.
+#        at all. This option also controls the Ventre plein buff granted
+#        above 80 % satiety. If either spell cannot be patched at startup,
+#        states are disabled and an error is logged.
 #        Default: 1
 #
 HungerThirst.HungerStates = 1
@@ -313,14 +327,15 @@ HungerThirst.HungerStarvingPenaltyPct = 30.00
 #        are unaffected, and so is damage taken. The state is removed when
 #        hydration returns to the normal band (Hysteresis included), outside
 #        survival mode, and when this option is 0 - thirst then has no
-#        gameplay effect at all. If either spell cannot be patched at
+#        gameplay effect at all. This option also controls the Hydraté buff
+#        granted above 80 % hydration. If either spell cannot be patched at
 #        startup, states are disabled and an error is logged. The spells
 #        keep their Blizzard names and icons, and their client tooltips keep
 #        the original Blizzard descriptions, which do not match the module
 #        effects. The server cannot rewrite those tooltips without a client
 #        patch: the chat message sent when the state begins is the
 #        authoritative description, and the optional client addon overrides
-#        the tooltips of all four state auras with the real effects and the
+#        the tooltips of all six state auras with the real effects and the
 #        remedy (eat or drink). Auras of the legacy thirst spells 43155,
 #        46583, 14869 and 14870 are removed automatically from characters
 #        that still carry them.
