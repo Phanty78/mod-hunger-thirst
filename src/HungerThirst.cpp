@@ -295,7 +295,7 @@ namespace HungerThirst
             for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
             {
                 SpellEffectInfo& effect = spellInfo->Effects[i];
-                effect.Effect             = SPELL_EFFECT_NONE;
+                effect.Effect             = 0;
                 effect.ApplyAuraName      = SPELL_AURA_NONE;
                 effect.BasePoints         = 0;
                 effect.MiscValue          = 0;
