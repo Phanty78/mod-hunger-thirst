@@ -334,8 +334,13 @@ namespace HungerThirst
             spellInfo->AuraInterruptFlags    = 0;
             spellInfo->ChannelInterruptFlags = 0;
 
-            LOG_INFO("module.hunger-thirst", "Stat buff spell {} patched for stats {} and {}.",
-                spellId, firstStat, secondStat);
+            // _spellSpecific was computed when the core loaded the spell, i.e.
+            // before this patch rewrote its effects and interrupt flags.
+            // Refresh it so the repurposed aura is no longer classified FOOD.
+            spellInfo->_spellSpecific = spellInfo->LoadSpellSpecific();
+
+            LOG_INFO("module.hunger-thirst", "Stat buff spell {} patched for stats {} and {} (specificity {}).",
+                spellId, firstStat, secondStat, static_cast<uint32>(spellInfo->_spellSpecific));
             return true;
         }
 
@@ -1074,11 +1079,17 @@ namespace HungerThirst
             if (!active)
             {
                 if (aura)
+                {
                     player->RemoveAurasDueToSpell(spellId, player->GetGUID());
+                    if (GetConfig().DebugLog)
+                        LOG_DEBUG("module.hunger-thirst", "Removed stat buff spell {} from {}.",
+                            spellId, player->GetName());
+                }
 
                 return;
             }
 
+            bool const applied = !aura;
             if (!aura)
             {
                 aura = player->AddAura(spellId, player);
@@ -1096,6 +1107,10 @@ namespace HungerThirst
 
             if (AuraEffect* effect = aura->GetEffect(EFFECT_1); effect && effect->GetAmount() != secondBonus)
                 effect->ChangeAmount(secondBonus);
+
+            if (applied && GetConfig().DebugLog)
+                LOG_DEBUG("module.hunger-thirst", "Applied stat buff spell {} to {}: {} +{}, {} +{}.",
+                    spellId, player->GetName(), firstStat, firstBonus, secondStat, secondBonus);
         }
 
         void RemoveStatBuff(Player* player, uint32 spellId)
