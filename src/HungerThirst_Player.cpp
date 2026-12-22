@@ -17,11 +17,20 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "WorldSession.h"
 
 namespace HungerThirst
 {
 namespace
 {
+// Playerbot sessions are headless: they have no client to show gauges to and
+// must not consume server resources, so the module ignores them entirely.
+bool IsHeadless(Player* player)
+{
+    WorldSession* session = player->GetSession();
+    return session && session->IsHeadless();
+}
+
 class HungerThirst_PlayerScript : public PlayerScript
 {
 public:
@@ -39,27 +48,42 @@ public:
 
     void OnPlayerLoadFromDB(Player* player) override
     {
+        if (IsHeadless(player))
+            return;
+
         LoadState(player);
     }
 
     void OnPlayerLogin(Player* player) override
     {
+        if (IsHeadless(player))
+            return;
+
         SendLoginSummary(player);
         SendAddonState(player);
     }
 
     void OnPlayerUpdate(Player* player, uint32 diff) override
     {
+        if (IsHeadless(player))
+            return;
+
         Tick(player, diff);
     }
 
     void OnPlayerSave(Player* player) override
     {
+        if (IsHeadless(player))
+            return;
+
         SaveState(player, false);
     }
 
     void OnPlayerLogout(Player* player) override
     {
+        if (IsHeadless(player))
+            return;
+
         SaveState(player, true);
         RemoveState(player);
     }

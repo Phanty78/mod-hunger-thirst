@@ -11,11 +11,19 @@
 #include "HungerThirst.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "WorldSession.h"
 
 namespace HungerThirst
 {
 namespace
 {
+// Playerbot sessions are headless: their auras must not feed the gauges.
+bool IsHeadless(Player* player)
+{
+    WorldSession* session = player->GetSession();
+    return session && session->IsHeadless();
+}
+
 class HungerThirst_UnitScript : public UnitScript
 {
 public:
@@ -28,8 +36,12 @@ public:
 
     void OnAuraApply(Unit* unit, Aura* aura) override
     {
-        if (unit->IsPlayer())
-            CreditConsumable(unit->ToPlayer(), aura);
+        if (!unit->IsPlayer())
+            return;
+
+        Player* player = unit->ToPlayer();
+        if (!IsHeadless(player))
+            CreditConsumable(player, aura);
     }
 };
 }
